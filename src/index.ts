@@ -1,6 +1,7 @@
 import { FastMCP } from "fastmcp";
 import { z } from "zod";
 import axios from "axios";
+import { analyzeApiFailure } from "./debugger.js";
 
 const server = new FastMCP({
   name: "node-api-tester-mcp",
@@ -66,9 +67,22 @@ server.addTool({
       .record(z.string(), z.string())
       .optional()
       .describe("Optional custom HTTP headers"),
+    autoDiagnose: z
+      .boolean()
+      .optional()
+      .describe(
+        "Automatically analyze 4xx/5xx responses with LangChain (defaults to true)",
+      ),
   }),
 
-  execute: async ({ method, path, body, query, headers = {} }) => {
+  execute: async ({
+    method,
+    path,
+    body,
+    query,
+    headers = {},
+    autoDiagnose = true,
+  }) => {
     const upperMethod = method.toUpperCase();
     if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(upperMethod)) {
       return JSON.stringify({ error: `Unsupported HTTP method: ${method}` });
@@ -97,21 +111,84 @@ server.addTool({
         validateStatus: () => true, // Return 4xx/5xx responses instead of throwing
       });
 
-      return JSON.stringify(
-        {
-          request: `${method} ${url}`,
-          status: response.status,
-          durationMs: Date.now() - startTime,
-          data: response.data,
-        },
-        null,
-        2,
-      );
+      const result: Record<string, any> = {
+        request: `${upperMethod} ${url}`,
+        status: response.status,
+        durationMs: Date.now() - startTime,
+        data: response.data,
+      };
+
+      // Automatically trigger LangChain diagnosis on 4xx or 5xx responses
+      if (response.status >= 400 && autoDiagnose) {
+        try {
+          const responseText =
+            typeof response.data === "string"
+              ? response.data
+              : JSON.stringify(response.data, null, 2);
+
+          result.diagnosis = await analyzeApiFailure({
+            method: upperMethod,
+            path: cleanPath,
+            statusCode: response.status,
+            responseBody: responseText,
+            requestPayload: body ? JSON.stringify(body) : undefined,
+          });
+        } catch (diagError: any) {
+          result.diagnosisError = `Auto-diagnosis failed: ${diagError.message}`;
+        }
+      }
+      return JSON.stringify(result, null, 2);
     } catch (error: any) {
       return JSON.stringify({
         error: "Request failed",
         message: error.message,
         hint: `Make sure your Express or NestJS server is running at ${state.baseUrl}`,
+      });
+    }
+  },
+});
+
+// Tool 3: Diagnose failed Express/NestJS responses using LangChain
+server.addTool({
+  name: "diagnose_error",
+  description:
+    "Analyze a failed HTTP response (4xx or 5xx) or stack trace using LangChain to find the root cause and fix.",
+  parameters: z.object({
+    method: z.string().describe("HTTP method used, e.g., POST"),
+    path: z.string().describe("Endpoint path that failed, e.g., /api/users"),
+    statusCode: z.number().describe("HTTP error status code, e.g., 500 or 400"),
+    responseBody: z
+      .string()
+      .describe(
+        "Raw JSON error response or stack trace returned by the server",
+      ),
+    requestPayload: z
+      .string()
+      .optional()
+      .describe("Optional JSON string of the request body that was sent"),
+  }),
+  execute: async ({
+    method,
+    path,
+    statusCode,
+    responseBody,
+    requestPayload,
+  }) => {
+    try {
+      const diagnosis = await analyzeApiFailure({
+        method,
+        path,
+        statusCode,
+        responseBody,
+        requestPayload,
+      });
+
+      return JSON.stringify(diagnosis, null, 2);
+    } catch (error: any) {
+      return JSON.stringify({
+        error: "LangChain diagnosis failed",
+        message: error.message,
+        hint: "Ensure Ollama is running locally (ollama serve) and your model is pulled.",
       });
     }
   },
