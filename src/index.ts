@@ -20,11 +20,7 @@ server.addTool({
   description:
     "Set the base URL and optional Bearer JWT token for your Express or NestJS server.",
   parameters: z.object({
-    baseUrl: z
-      .string()
-      .url()
-      .optional()
-      .describe("e.g., http://localhost:3000"),
+    baseUrl: z.string().url().optional().default("http://localhost:3000"),
     authToken: z
       .string()
       .optional()
