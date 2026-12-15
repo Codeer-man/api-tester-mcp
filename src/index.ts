@@ -2,6 +2,7 @@ import { FastMCP } from "fastmcp";
 import { z } from "zod";
 import axios from "axios";
 import { analyzeApiFailure } from "./debugger.js";
+import { scanProjectRoutes } from "./scanner.js";
 
 const server = new FastMCP({
   name: "node-api-tester-mcp",
@@ -185,6 +186,46 @@ server.addTool({
         error: "LangChain diagnosis failed",
         message: error.message,
         hint: "Ensure Ollama is running locally (ollama serve) and your model is pulled.",
+      });
+    }
+  },
+});
+
+// Tool 4: Auto-discover all Express & NestJS routes in a project folder
+server.addTool({
+  name: "scan_routes",
+  description:
+    "Scan an Express or NestJS project directory to automatically discover all defined HTTP routes, methods, and source files.",
+  parameters: z.object({
+    projectPath: z
+      .string()
+      .describe(
+        "Absolute or relative path to the Express or NestJS project root folder",
+      ),
+  }),
+  execute: async ({ projectPath }) => {
+    try {
+      const routes = await scanProjectRoutes(projectPath);
+
+      if (routes.length === 0) {
+        return JSON.stringify({
+          message: "No Express or NestJS routes found.",
+          hint: "Verify the projectPath points to the folder containing your routes or controllers.",
+        });
+      }
+
+      return JSON.stringify(
+        {
+          totalRoutes: routes.length,
+          routes,
+        },
+        null,
+        2,
+      );
+    } catch (error: any) {
+      return JSON.stringify({
+        error: "Failed to scan project directory",
+        message: error.message,
       });
     }
   },
